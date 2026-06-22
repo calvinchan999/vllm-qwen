@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Qwen3 Chat - vLLM</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            background: #1a1a2e;
+            color: #eee;
+            height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+        .chat-container {
+            width: 100%;
+            max-width: 800px;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+            background: #16213e;
+        }
+        .header {
+            padding: 16px 20px;
+            background: #0f3460;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        .header h1 { font-size: 18px; font-weight: 600; }
+        .header .badge {
+            font-size: 11px;
+            background: #e94560;
+            padding: 2px 8px;
+            border-radius: 10px;
+        }
+        .messages {
+            flex: 1;
+            overflow-y: auto;
+            padding: 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+        .msg {
+            max-width: 85%;
+            padding: 10px 14px;
+            border-radius: 12px;
+            line-height: 1.5;
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+        .msg.user {
+            align-self: flex-end;
+            background: #e94560;
+            border-bottom-right-radius: 4px;
+        }
+        .msg.assistant {
+            align-self: flex-start;
+            background: #1a1a3e;
+            border: 1px solid #333;
+            border-bottom-left-radius: 4px;
+        }
+        .msg .role {
+            font-size: 11px;
+            opacity: 0.6;
+            margin-bottom: 4px;
+        }
+        .input-area {
+            padding: 16px;
+            background: #0f3460;
+            display: flex;
+            gap: 10px;
+        }
+        .input-area textarea {
+            flex: 1;
+            padding: 10px 14px;
+            border: 1px solid #333;
+            border-radius: 8px;
+            background: #1a1a2e;
+            color: #eee;
+            font-size: 14px;
+            resize: none;
+            rows: 2;
+            outline: none;
+            font-family: inherit;
+        }
+        .input-area textarea:focus { border-color: #e94560; }
+        .input-area button {
+            padding: 0 20px;
+            border: none;
+            border-radius: 8px;
+            background: #e94560;
+            color: #fff;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: opacity 0.2s;
+        }
+        .input-area button:hover { opacity: 0.85; }
+        .input-area button:disabled { opacity: 0.4; cursor: not-allowed; }
+        .loading { display: flex; gap: 4px; padding: 10px 14px; }
+        .loading span {
+            width: 6px; height: 6px;
+            background: #e94560;
+            border-radius: 50%;
+            animation: bounce 1.2s infinite;
+        }
+        .loading span:nth-child(2) { animation-delay: 0.2s; }
+        .loading span:nth-child(3) { animation-delay: 0.4s; }
+        @keyframes bounce {
+            0%, 100% { transform: translateY(0); }
+            50% { transform: translateY(-6px); }
+        }
+        .stats {
+            padding: 6px 20px;
+            background: #0f3460;
+            font-size: 11px;
+            color: #888;
+            display: flex;
+            justify-content: space-between;
+        }
+    </style>
+</head>
+<body>
+    <div class="chat-container">
+        <div class="header">
+            <h1>Qwen3 14B</h1>
+            <span class="badge">AWQ</span>
+            <span style="margin-left: auto; font-size: 12px; opacity: 0.6">vLLM 0.23</span>
+        </div>
+        <div class="messages" id="messages">
+            <div class="msg assistant">
+                <div class="role">Assistant</div>
+                Hello! I'm Qwen3 14B, running locally via vLLM. How can I help you?
+            </div>
+        </div>
+        <div class="stats" id="stats"></div>
+        <div class="input-area">
+            <textarea id="input" placeholder="Type a message, press Enter to send..." rows="2"></textarea>
+            <button id="sendBtn" onclick="send()">Send</button>
+        </div>
+    </div>
+
+    <script>
+        // Same-origin proxy to avoid CORS
+        const API = '/api/v1/chat/completions';
+        const MODEL = 'Qwen/Qwen3-14B-AWQ';
+        const messages = [
+            { role: 'system', content: 'You are a helpful assistant.' }
+        ];
+
+        const container = document.getElementById('messages');
+        const input = document.getElementById('input');
+        const sendBtn = document.getElementById('sendBtn');
+        const statsEl = document.getElementById('stats');
+
+        input.addEventListener('keydown', e => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                send();
+            }
+        });
+
+        function addMsg(role, content) {
+            const div = document.createElement('div');
+            div.className = `msg ${role}`;
+            const now = new Date().toLocaleTimeString();
+            div.innerHTML = `<div class="role">${role === 'user' ? 'You' : 'Assistant'}</div>${content}<div class="time">${now}</div>`;
+            container.appendChild(div);
+            container.scrollTop = container.scrollHeight;
+            return div;
+        }
+
+        function addLoading() {
+            const div = document.createElement('div');
+            div.className = 'loading';
+            div.id = 'loading';
+            div.innerHTML = '<span></span><span></span><span></span>';
+            container.appendChild(div);
+            container.scrollTop = container.scrollHeight;
+        }
+
+        function removeLoading() {
+            const el = document.getElementById('loading');
+            if (el) el.remove();
+        }
+
+        async function send() {
+            const text = input.value.trim();
+            if (!text) return;
+
+            addMsg('user', text);
+            messages.push({ role: 'user', content: text });
+            input.value = '';
+            sendBtn.disabled = true;
+            addLoading();
+
+            const start = Date.now();
+            try {
+                const resp = await fetch(API, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ model: MODEL, messages })
+                });
+                const data = await resp.json();
+                removeLoading();
+
+                if (data.error) throw new Error(data.error.message);
+                const reply = data.choices[0].message.content;
+                messages.push({ role: 'assistant', content: reply });
+                addMsg('assistant', reply);
+
+                const elapsed = ((Date.now() - start) / 1000).toFixed(1);
+                const usage = data.usage;
+                statsEl.textContent =
+                    `${usage.total_tokens} tokens | ${(usage.completion_tokens / elapsed).toFixed(0)} tok/s | ${elapsed}s`;
+            } catch (err) {
+                removeLoading();
+                const errDiv = addMsg('assistant', 'Error: ' + err.message);
+                errDiv.style.color = '#e94560';
+                statsEl.textContent = 'Request failed';
+            }
+            sendBtn.disabled = false;
+            input.focus();
+        }
+    </script>
+</body>
+</html>
